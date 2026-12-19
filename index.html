@@ -56,6 +56,24 @@
   }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+  .photobar {
+    display: none; position: fixed; z-index: 8; gap: 4px; padding: 4px;
+    border-radius: 999px; background: rgba(8,24,40,.86);
+    border: 1px solid rgba(140,215,255,.35); backdrop-filter: blur(10px);
+    box-shadow: 0 0 22px rgba(70,170,240,.32); white-space: nowrap;
+  }
+  .photobar.show { display: flex; }
+  .pbtn {
+    appearance: none; border: 1px solid rgba(150,220,255,.28);
+    background: rgba(18,48,76,.72); color: #dcf1ff;
+    font-size: 12px; padding: 6px 10px; border-radius: 999px;
+    cursor: pointer; font-family: inherit; line-height: 1; white-space: nowrap;
+    transition: background .2s, border-color .2s;
+  }
+  .pbtn:hover { background: rgba(30,80,120,.88); border-color: rgba(160,230,255,.55); }
+  .pbtn.danger { border-color: rgba(255,130,140,.45); color: #ffd9dd; background: rgba(70,24,34,.72); }
+  .pbtn.danger:hover { background: rgba(110,34,48,.88); }
+
   @media (max-width: 520px) {
     .hud { top: 12px; right: 12px; gap: 6px; max-width: 78vw; }
     .chip { font-size: 11.5px; padding: 7px 10px; }
@@ -78,7 +96,12 @@
   <button id="btnReplay" class="chip" type="button" title="重新组装">↻</button>
 </div>
 
-<div id="hint" class="hint">拖动旋转 · 滚轮缩放 · 双击挂照片</div>
+<div id="hint" class="hint">拖动旋转 · 点照片可更换或删除 · 双击挂照片</div>
+
+<div id="photoBar" class="photobar">
+  <button id="btnReplace" class="pbtn" type="button">↻ 更换</button>
+  <button id="btnRemove" class="pbtn danger" type="button">✕ 删除</button>
+</div>
 
 <div id="camWrap">
   <video id="cam" playsinline muted autoplay></video>
@@ -270,6 +293,9 @@
   var PHOTO_KEY = 'xmas-tree-photos-v1';
   var photos = [];
   var MAX_PHOTOS = 8;
+  var selectedPhoto = -1;
+  var drawnRects = [];
+  var photoBar = document.getElementById('photoBar');
 
   function rrect(c, x, y, w, h, r) {
     c.beginPath();
@@ -296,7 +322,7 @@
       tr = photoTransform(i);
       p = proj(tr.x, tr.y, tr.z);
       if (!p) continue;
-      if (front ? p.z >= 0 : p.z < 0) list.push({ ph: photos[i], p: p });
+      if (front ? p.z >= 0 : p.z < 0) list.push({ ph: photos[i], p: p, idx: i });
     }
     if (!list.length) return;
     list.sort(function (m, n) { return m.p.z - n.p.z; });
@@ -309,6 +335,7 @@
       var size = 52 * (pr.s / baseS);
       if (size < 6) continue;
       var x = pr.sx - size / 2, y = pr.sy - size / 2, r = Math.max(2, size * 0.1);
+      drawnRects.push({ idx: o.idx, x: x, y: y, w: size, h: size, z: pr.z, front: front });
 
       /* 挂绳 */
       ctx.globalAlpha = appear * 0.5;
@@ -343,9 +370,49 @@
       ctx.lineWidth = Math.max(1, size * 0.03);
       rrect(ctx, x, y, size, size, r);
       ctx.stroke();
+
+      /* 选中高亮 */
+      if (o.idx === selectedPhoto) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(140,235,255,.95)';
+        ctx.lineWidth = Math.max(1.6, size * 0.05);
+        ctx.shadowColor = 'rgba(120,225,255,.95)';
+        ctx.shadowBlur = 16;
+        rrect(ctx, x - 3, y - 3, size + 6, size + 6, r + 3);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
     ctx.restore();
     ctx.globalAlpha = 1;
+  }
+
+  function hitPhoto(px, py) {
+    var best = null;
+    for (var i = 0; i < drawnRects.length; i++) {
+      var r = drawnRects[i];
+      if (px >= r.x - 5 && px <= r.x + r.w + 5 && py >= r.y - 5 && py <= r.y + r.h + 5) {
+        if (!best || r.z > best.z) best = r;
+      }
+    }
+    return best ? best.idx : -1;
+  }
+
+  function updatePhotoBar() {
+    if (selectedPhoto < 0 || selectedPhoto >= photos.length) { photoBar.classList.remove('show'); return; }
+    var best = null;
+    for (var i = 0; i < drawnRects.length; i++) {
+      var r = drawnRects[i];
+      if (r.idx === selectedPhoto && (!best || r.z > best.z)) best = r;
+    }
+    if (!best || !best.front) { photoBar.classList.remove('show'); return; }
+    photoBar.classList.add('show');
+    var bw = photoBar.offsetWidth || 150, bh = photoBar.offsetHeight || 36;
+    var left = clamp(best.x + best.w / 2 - bw / 2, 10, Math.max(10, W - bw - 10));
+    var top = best.y - bh - 10;
+    if (top < 8) top = best.y + best.h + 10;
+    photoBar.style.left = Math.round(left) + 'px';
+    photoBar.style.top = Math.round(top) + 'px';
   }
 
   /* ================= 主循环 ================= */
@@ -362,7 +429,7 @@
 
     if (!dragging) {
       cam.yaw += yawVel * dt;
-      cam.yaw += 0.14 * dt;
+      if (selectedPhoto < 0) cam.yaw += 0.14 * dt;
       yawVel *= Math.exp(-dt * 2.2);
     }
     var el = t - assembleAt;
@@ -415,6 +482,7 @@
     }
 
     var photoAppear = clamp((el - 3.0) / 1.2, 0, 1);
+    drawnRects.length = 0;
     drawPhotos(false, photoAppear);
 
     /* 粒子 */
@@ -466,6 +534,7 @@
     ctx.globalCompositeOperation = 'source-over';
 
     drawPhotos(true, photoAppear);
+    updatePhotoBar();
 
     /* 雪 */
     ctx.globalCompositeOperation = 'lighter';
@@ -512,21 +581,34 @@
     requestAnimationFrame(loop);
   }
 
-  /* ================= 交互：拖动 / 缩放 ================= */
+  /* ================= 交互：拖动 / 缩放 / 点选照片 ================= */
+  var downX = 0, downY = 0, downT = 0, movedFar = false;
   cvs.addEventListener('pointerdown', function (e) {
     dragging = true;
+    movedFar = false;
     lastX = e.clientX;
+    downX = e.clientX;
+    downY = e.clientY;
+    downT = performance.now();
     try { cvs.setPointerCapture(e.pointerId); } catch (err) {}
     cvs.classList.add('drag');
   });
   cvs.addEventListener('pointermove', function (e) {
     if (!dragging) return;
+    if (Math.abs(e.clientX - downX) > 6 || Math.abs(e.clientY - downY) > 6) movedFar = true;
     var dx = e.clientX - lastX;
     lastX = e.clientX;
     cam.yaw += dx * 0.0075;
     yawVel = dx * 0.05;
   });
-  function endDrag() { dragging = false; cvs.classList.remove('drag'); }
+  function endDrag(e) {
+    if (!dragging) return;
+    dragging = false;
+    cvs.classList.remove('drag');
+    if (e && e.type === 'pointerup' && !movedFar && performance.now() - downT < 600) {
+      selectedPhoto = hitPhoto(e.clientX, e.clientY);
+    }
+  }
   window.addEventListener('pointerup', endDrag);
   window.addEventListener('pointercancel', endDrag);
 
@@ -536,13 +618,36 @@
     updateFocal();
   }, { passive: false });
 
-  /* ================= 照片上传 ================= */
+  /* ================= 照片上传 / 更换 / 删除 ================= */
   var fileInput = document.getElementById('fileInput');
   var btnPhoto = document.getElementById('btnPhoto');
+  var btnReplace = document.getElementById('btnReplace');
+  var btnRemove = document.getElementById('btnRemove');
+  var pickMode = 'add';
 
   function openPicker() { fileInput.value = ''; fileInput.click(); }
-  btnPhoto.addEventListener('click', openPicker);
-  cvs.addEventListener('dblclick', openPicker);
+  btnPhoto.addEventListener('click', function () { pickMode = 'add'; openPicker(); });
+  cvs.addEventListener('dblclick', function (e) {
+    var hit = hitPhoto(e.clientX, e.clientY);
+    if (hit >= 0) { selectedPhoto = hit; pickMode = 'replace'; }
+    else pickMode = 'add';
+    openPicker();
+  });
+
+  btnReplace.addEventListener('click', function () {
+    if (selectedPhoto < 0 || selectedPhoto >= photos.length) return;
+    pickMode = 'replace';
+    openPicker();
+  });
+
+  btnRemove.addEventListener('click', function () {
+    if (selectedPhoto < 0 || selectedPhoto >= photos.length) return;
+    photos.splice(selectedPhoto, 1);
+    selectedPhoto = -1;
+    photoBar.classList.remove('show');
+    savePhotos();
+    toast('已删除这张照片');
+  });
 
   function shrink(file) {
     return new Promise(function (resolve) {
@@ -598,12 +703,37 @@
         });
       });
     }, Promise.resolve()).then(function () {
+      selectedPhoto = -1;
       savePhotos();
       toast('照片已挂上圣诞树');
     });
   }
 
-  fileInput.addEventListener('change', function (e) { handleFiles(e.target.files); });
+  function replacePhoto(file) {
+    if (!file || !file.type || file.type.indexOf('image/') !== 0) return;
+    var idx = selectedPhoto;
+    if (idx < 0 || idx >= photos.length) return;
+    shrink(file).then(function (src) {
+      if (!src) return;
+      var img = new Image();
+      img.onload = function () {
+        if (idx < photos.length) photos[idx].img = img;
+        savePhotos();
+        toast('照片已更换');
+      };
+      img.onerror = function () { toast('这张图片读取失败'); };
+      img.src = src;
+    });
+  }
+
+  fileInput.addEventListener('change', function (e) {
+    if (pickMode === 'replace') {
+      if (e.target.files && e.target.files.length) replacePhoto(e.target.files[0]);
+    } else {
+      handleFiles(e.target.files);
+    }
+    pickMode = 'add';
+  });
 
   window.addEventListener('dragover', function (e) { e.preventDefault(); });
   window.addEventListener('drop', function (e) {
